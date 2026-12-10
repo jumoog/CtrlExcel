@@ -397,16 +397,26 @@ fn fixture_hidden_rows() {
     assert_eq!(rec.value(3, 1), Some(text("hidden")));
 }
 
-/// A package with one sheet "S" whose <sheetData> is sheet_data (numbers only).
+/// A package with one sheet "S" whose <sheetData> is sheet_data, without
+/// shared strings or styles (cells are numbers, inline errors and the like).
 fn minimal_xlsx(path: &Path, sheet_data: &str) {
+    minimal_xlsx_with_styles(path, sheet_data, None);
+}
+
+/// minimal_xlsx with an optional xl/styles.xml (the cells' s attribute
+/// indexes its cellXfs).
+fn minimal_xlsx_with_styles(path: &Path, sheet_data: &str, styles: Option<&str>) {
     use std::io::Write;
-    let parts = [
+    let mut parts = vec![
         ("[Content_Types].xml", r#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#.to_string()),
         ("_rels/.rels", r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#.to_string()),
         ("xl/workbook.xml", r#"<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>"#.to_string()),
         ("xl/_rels/workbook.xml.rels", r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#.to_string()),
         ("xl/worksheets/sheet1.xml", format!(r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{sheet_data}</sheetData></worksheet>"#)),
     ];
+    if let Some(styles) = styles {
+        parts.push(("xl/styles.xml", format!(r#"<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">{styles}</styleSheet>"#)));
+    }
     let mut writer = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
     for (name, data) in parts {
         writer
@@ -494,4 +504,66 @@ fn save_writes_through_a_link_to_a_missing_file() {
     assert_eq!(Book::open(&target).unwrap().sheet_names(), ["S"]);
     std::fs::remove_file(&link).unwrap();
     std::fs::remove_file(&target).unwrap();
+}
+
+#[test]
+fn newer_and_unknown_error_codes_and_padded_numbers() {
+    // Before calamine 0.39 an error code it did not know (#SPILL!, #CALC!, or
+    // one from a newer Excel) failed the whole sheet.
+    let path = temp("error_codes");
+    minimal_xlsx(
+        &path,
+        &format!(
+            r#"<row r="1"><c r="A1" t="e"><v>#SPILL!</v></c><c r="B1" t="e"><v>#CALC!</v></c><c r="C1" t="e"><v>#FUTURE!</v></c><c r="D1"><v> 42 </v></c><c r="E1" t="e"><v>#X{nul}Y!</v></c></row>"#,
+            nul = '\0'
+        ),
+    );
+    let rec = read(&path, "S");
+    assert_eq!(rec.value(1, 1), Some(CellValue::Error("#SPILL!".into())));
+    assert_eq!(rec.value(1, 2), Some(CellValue::Error("#CALC!".into())));
+    assert_eq!(rec.value(1, 3), Some(CellValue::Error("#FUTURE!".into())));
+    assert_eq!(rec.value(1, 4), Some(CellValue::Number(42.0)));
+    // U+0000 would end the C string, as in text cells.
+    assert_eq!(rec.value(1, 5), Some(CellValue::Error("#XY!".into())));
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn text_that_looks_like_rich_string_xml() {
+    // rust_xlsxwriter before 0.105 wrote such text unescaped (a corrupt file).
+    let path = temp("rich_lookalike");
+    let mut w = Writer::new();
+    w.add_sheet("S").unwrap();
+    w.text(1, 1, "<r>abc</r>", Style::Default).unwrap();
+    w.text(2, 1, "<r><t>x</t></r>", Style::Default).unwrap();
+    w.save(&path).unwrap();
+    let rec = read(&path, "S");
+    assert_eq!(rec.value(1, 1), Some(text("<r>abc</r>")));
+    assert_eq!(rec.value(2, 1), Some(text("<r><t>x</t></r>")));
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn weekday_and_era_formats_are_dates() {
+    // calamine 0.40: a format whose only date token is the weekday (aaa,
+    // aaaa), the Buddhist year (bb, bbbb), the era year (e) or the era name
+    // (g) is a date format; before, such cells read as numbers.
+    let path = temp("weekday_formats");
+    minimal_xlsx_with_styles(
+        &path,
+        r#"<row r="1"><c r="A1" s="1"><v>46023</v></c><c r="B1" s="2"><v>46023</v></c><c r="C1" s="3"><v>46023</v></c><c r="D1" s="4"><v>46023</v></c><c r="E1" s="5"><v>46023</v></c></row>"#,
+        Some(
+            r#"<numFmts count="5"><numFmt numFmtId="164" formatCode="aaaa"/><numFmt numFmtId="165" formatCode="bbbb"/><numFmt numFmtId="166" formatCode="e"/><numFmt numFmtId="167" formatCode="g"/><numFmt numFmtId="168" formatCode="0.00"/></numFmts><cellXfs count="6"><xf numFmtId="0"/><xf numFmtId="164" applyNumberFormat="1"/><xf numFmtId="165" applyNumberFormat="1"/><xf numFmtId="166" applyNumberFormat="1"/><xf numFmtId="167" applyNumberFormat="1"/><xf numFmtId="168" applyNumberFormat="1"/></cellXfs>"#,
+        ),
+    );
+    let rec = read(&path, "S");
+    for column in 1..=4 {
+        assert_eq!(
+            rec.value(1, column),
+            Some(CellValue::DateTime(46023.0)),
+            "column {column}"
+        );
+    }
+    assert_eq!(rec.value(1, 5), Some(CellValue::Number(46023.0)));
+    std::fs::remove_file(&path).unwrap();
 }

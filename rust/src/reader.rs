@@ -223,7 +223,8 @@ fn cell_value(value: DataRef<'_>, has_formula: bool, date1904: bool) -> Option<C
         DataRef::String(s) | DataRef::DateTimeIso(s) | DataRef::DurationIso(s) => {
             CellValue::Text(without_nul(Cow::Owned(s)))
         }
-        DataRef::Error(e) => CellValue::Error(e.to_string()),
+        // Unknown codes come through as the cell's raw text (calamine 0.39+).
+        DataRef::Error(e) => CellValue::Error(without_nul(Cow::Owned(e.to_string())).into_owned()),
     })
 }
 
