@@ -6662,7 +6662,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-rust_xlsxwriter 0.105.0 (MIT OR Apache-2.0)
+rust_xlsxwriter 0.106.0 (MIT OR Apache-2.0)
 -------------------------------------------
 
 https://github.com/jmcnamara/rust_xlsxwriter
@@ -10791,8 +10791,8 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-zip 9.9.0 (MIT)
----------------
+zip 9.10.0 (MIT)
+----------------
 
 https://github.com/zip-rs/zip2
 
