@@ -35,8 +35,19 @@ USER winccoa
 # rustup without a toolchain: run-tests.sh installs the one pinned in
 # rust/rust-toolchain.toml into ~/.rustup (a volume), so a new pin (e.g.
 # from Dependabot) needs no image rebuild and is downloaded once.
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-      | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
+# Not "curl | sh": the pipe hides a failed download, and Docker would cache an
+# image without rustup. The installer downloads rustup itself, so the whole
+# step is retried.
+RUN for attempt in 1 2 3 4 5 6 7 8 9 10; do \
+      curl --proto '=https' --tlsv1.2 -sSf -o /tmp/rustup-init.sh https://sh.rustup.rs \
+        && sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain none \
+        && break; \
+      echo "rustup installation: attempt $attempt of 10 failed" >&2; \
+      sleep 3; \
+    done; \
+    rm -f /tmp/rustup-init.sh; \
+    "$HOME/.cargo/bin/rustup" --version \
+      || { echo "ERROR: rustup could not be installed (network?), see the attempts above" >&2; exit 1; }
 ENV PATH=/home/winccoa/.cargo/bin:$PATH
 
 ENV API_ROOT=/opt/WinCC_OA/3.21/api
